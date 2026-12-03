@@ -4,28 +4,29 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-Four standalone browser tools. Open any file directly in a browser; no build step, no server, no npm.
+Five standalone browser tools. Open any file directly in a browser; no build step, no server, no npm.
 
 - [json_schema_explorer.html](json_schema_explorer.html) — JSON Schema viewer (zero-dependency, fully self-contained)
 - [xsd_schema_explorer.html](xsd_schema_explorer.html) — XSD / GDSN catalogue schema viewer (zero-dependency, fully self-contained)
 - [image_exif_viewer.html](image_exif_viewer.html) — Image metadata viewer: EXIF, IPTC, XMP, GPS, ICC, Photoshop clipping paths. Loads `exifr@7.1.3` and `utif@2.0.1` from jsDelivr CDN — requires an internet connection.
 - [json_schema_csharp_converter.html](json_schema_csharp_converter.html) — JSON Schema → C# POCO class generator (zero-dependency, fully self-contained)
+- [note_to_chat.html](note_to_chat.html) — converts notes pasted from UpNote (rich text or Markdown) into rich HTML for Teams or WhatsApp's own markup. Loads `marked@12.0.2` from cdnjs — requires an internet connection.
 
 ## Running the tools
 
-Open any file directly in a browser (`File → Open`, or drag onto a browser tab). Changes take effect on reload. Use a local dev server (e.g. VS Code Live Server extension) for faster iteration. Note: `image_exif_viewer.html` requires internet access for the `exifr` and `utif` CDN scripts.
+Open any file directly in a browser (`File → Open`, or drag onto a browser tab). Changes take effect on reload. Use a local dev server (e.g. VS Code Live Server extension) for faster iteration. Note: `image_exif_viewer.html` requires internet access for the `exifr` and `utif` CDN scripts, and `note_to_chat.html` for `marked`.
 
 ## Architecture
 
-### Shared design conventions (all four tools)
+### Shared design conventions (all five tools)
 
-All four tools share the same CSS custom-property theme system. Dark mode is the default; `html.light` on the root element switches to light. Theme preference is saved to `localStorage` under the key `schema-explorer-theme` — all files share this key so they stay in sync.
+All five tools share the same CSS custom-property theme system. Dark mode is the default; `html.light` on the root element switches to light. Theme preference is saved to `localStorage` under the key `schema-explorer-theme` — all files share this key so they stay in sync.
 
 Font pair: **JetBrains Mono** (code/mono) and **Outfit** (UI), loaded from Google Fonts via a single `<link>` at the top of each file.
 
 CSS variables define the full colour palette (`--bg` through `--bg5`, `--text` through `--text3`, named semantic colours). All component styles consume these variables; never hard-code colours.
 
-Each tool has its own accent colour: JSON explorer = `--accent` blue, XSD explorer = `--teal`, EXIF viewer = `--pink` (`#e879a8`), C# converter = `--purple` (also reassigned as `--accent` in that file; a separate `--blue` variable holds the literal blue used for type-name syntax highlighting).
+Each tool has its own accent colour: JSON explorer = `--accent` blue, XSD explorer = `--teal`, EXIF viewer = `--pink` (`#e879a8`), C# converter = `--purple` (also reassigned as `--accent` in that file; a separate `--blue` variable holds the literal blue used for type-name syntax highlighting), Note to Chat = `--green` (reassigned as `--accent`, with `--accent-rgb` for the translucent button fills).
 
 The schema explorers use a fixed-height layout (header → flex body → tree + sidebar). The EXIF viewer uses a scrollable content area (sticky header → `.content` with `overflow-y: auto`). The C# converter uses the same fixed-height header/sidebar layout as the schema explorers, with a scrollable code pane in place of a tree.
 
@@ -123,6 +124,19 @@ Converts a dropped JSON Schema (draft 2019-09/2020-12 style, `$defs`/`$ref`) int
 **Known simplification**: unions inside a union alternative that are themselves arrays (e.g. a recursive "any JSON value" schema with an array-of-self branch) are not modeled as a struct — `tryBuildUnion` returns `null` for any array alternative and the property falls back to `object`, surfaced as a warning rather than silently dropped.
 
 **Class name overrides**: a textarea (`#optRenames`, one `GeneratedName -> DesiredName` line per rule, parsed by `parseRenameOverrides`) lets the user rename specific classes/enums/structs post-generation — e.g. GDSN's `Measurement` colliding with a name they already use elsewhere, or un-collapsing a merged class's arbitrary canonical name (`Description2500` → `Description`). `applyRenameOverrides(ctx, overrides)` runs after `generate()`/merging, matching by the record's *current* name, renaming in place (mutating `rec.name`, not touching `.mergedInto` chains — so `renderTypeRef`'s `follow()` picks up the new name automatically everywhere the type is referenced) and pushing a warning instead of applying a rename that would collide with another live record's name. If the root record itself is renamed, `regenerate()` re-reads `meta.rootRecordName` from the registry afterward so the `FromJson`/`ToJson` helper uses the new name. Persisted to `localStorage` (`json-csharp-converter-renames`, independent of the schema-explorer theme key) since the same schema is typically re-converted repeatedly as it evolves and the same renames apply each time.
+
+### note_to_chat.html
+
+Paste a note copied from UpNote (or anywhere) and copy it out formatted for Microsoft Teams or WhatsApp. Fixed-height layout like the schema explorers: header → editable note pane on the left (Markdown `<textarea>` or rich-text `contenteditable`) → sidebar with the Teams preview (rendered HTML) and WhatsApp preview (plain text). Nothing leaves the browser.
+
+**Key data flow**:
+1. A document-level `paste` listener reads `text/html` and `text/plain`. HTML is used if it contains real formatting tags; otherwise plain text is treated as Markdown (`looksMd()` guards the case where only trivial HTML wraps Markdown text).
+2. `toDoc(kind, v)` — Markdown goes through `marked.parse` (GFM, `breaks: true`); then `normalise(doc)` turns inline styles into tags (Google Docs' `<b style="font-weight:normal">` is unwrapped), rebuilds Quill-style flat lists (`data-list` / `ql-indent-N`) into nested `ul`/`ol`, and turns checkboxes (`input[type=checkbox]`, `data-checked`, `checked`/`unchecked` classes) into ☑/☐ text.
+3. Teams: `clean()` keeps a small tag allowlist, unwraps everything else and strips all attributes except `href` (http/https/mailto) and `ol[start]`. Copied as `text/html` plus a `text/plain` fallback.
+4. WhatsApp: `toWA()` walks the DOM — `inl()` for inline (`*bold*`, `_italic_`, `~strike~`, `` `code` ``, links as `text (url)`), `block()`/`seq()`/`list()` for blocks (headings bold, `- ` / `1. ` lists indented 3 spaces per level, `> ` quotes, ``` code blocks, tables as `a | b`). `wrap()` moves whitespace outside markers, because WhatsApp ignores `*bold *`. Paragraph spacing is single for UpNote-style HTML that already has empty paragraphs, double otherwise.
+5. Copy: `execCopy()` (a `copy` event listener + `execCommand('copy')`), falling back to the async Clipboard API. T/W keys copy when focus isn't in an editable; an "After paste, copy for" setting copies automatically.
+
+**Persistence**: last note, its kind and the auto-copy setting in `localStorage` key `n2c`.
 
 ## Known issues / areas to improve
 
